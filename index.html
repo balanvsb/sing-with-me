@@ -2,6 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' https://www.youtube.com https://s.ytimg.com; style-src 'self' 'unsafe-inline'; frame-src https://www.youtube-nocookie.com https://www.youtube.com; img-src 'self' data:; media-src blob:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="referrer" content="strict-origin-when-cross-origin">
 <title>Sing With Me</title>
@@ -34,9 +35,11 @@
   @media (orientation:landscape) and (max-height:500px){
     main{max-width:none;display:grid;grid-template-columns:1fr 1fr;gap:0 16px;align-items:start}
     h1,#link,#load{grid-column:1/-1}
-    #video{grid-column:1;grid-row:span 4}
+    #wrap{grid-column:1;grid-row:span 4}
     #status,#setup,#practice,#stars{grid-column:2}
   }
+  #wrap{position:relative}
+  #shield{position:absolute;inset:0}
 </style>
 </head>
 <body>
@@ -53,7 +56,7 @@
   </details>
   <input id="link" type="url" placeholder="Paste a YouTube song link" aria-label="YouTube link">
   <button id="load">Load song</button>
-  <div id="video"><div id="player"></div></div>
+  <div id="wrap"><div id="video"><div id="player"></div></div><div id="shield"></div></div>
   <div id="status" aria-live="polite">Paste a link to begin.</div>
 
   <div id="mic" hidden>
@@ -78,7 +81,7 @@
     <button id="stop" class="alt">Stop</button>
   </section>
   <div id="stars"></div>
-  <p style="text-align:center;opacity:.5">version 3</p>
+  <p style="text-align:center;opacity:.5">version 4</p>
   <button id="replay" class="alt" hidden>🔊 Hear my singing again</button>
 </main>
 
@@ -119,15 +122,25 @@ $('load').onclick = async () => {
   if (player) { player.cueVideoById(id); ready(); }
   else player = new YT.Player('player', {
     videoId: id,
-    playerVars: { playsinline: 1, rel: 0 },
+    host: 'https://www.youtube-nocookie.com',
+    playerVars: { playsinline: 1, rel: 0, controls: 0, fs: 0, disablekb: 1 },
     events: {
       onReady: ready,
+      onStateChange: e => { if (e.data === 1) show('shield', true); },
       onError: () => { reset(); show('setup', false); say('This video cannot be played here. Try another one.'); }
     }
   });
 };
 
+// Some phones only start a video after a tap on it, so lift the shield until it plays.
+function askTap(){ show('shield', false); say('👆 Tap the video once to play'); }
+function play(){
+  player.playVideo();
+  setTimeout(() => { if ([-1, 5].includes(player.getPlayerState())) askTap(); }, 2500);
+}
+
 function ready(){
+  show('shield', true);
   marks = store.get();
   show('setup', true);
   updateSetup();
@@ -149,7 +162,7 @@ function setMarking(on){
 
 $('markStart').onclick = () => {
   run++; cancelAudio(); marks = []; setMarking(true);
-  player.seekTo(0, true); player.playVideo();
+  player.seekTo(0, true); play();
   say('Tap when singing starts, then at the end of each line.');
 };
 $('tap').onclick = () => {
@@ -166,7 +179,7 @@ $('markDone').onclick = () => {
   player.pauseVideo(); store.set(marks); setMarking(false);
   say(`${marks.length - 1} lines saved. Ready to sing!`);
 };
-$('listen').onclick = () => { run++; cancelAudio(); updateSetup(); player.seekTo(0, true); player.playVideo(); say('Listen and enjoy 🎵'); };
+$('listen').onclick = () => { run++; cancelAudio(); updateSetup(); player.seekTo(0, true); play(); say('Listen and enjoy 🎵'); };
 
 function cancelAudio(){ stopVoice(); closeMic(); $('test').disabled = $('load').disabled = false; }
 
@@ -294,7 +307,7 @@ function playRange(start, end, token){
     const timer = setInterval(() => {
       if (token !== run) { clearInterval(timer); return resolve(); }
       if ([-1, 2, 5].includes(player.getPlayerState())) {
-        if (++stalled === 25) say('👆 Tap the video once to play');
+        if (++stalled === 25) askTap();
       } else stalled = 0;
       const t = player.getCurrentTime();
       if (t >= start - 1 && t < end) entered = true;
@@ -390,6 +403,15 @@ function reset(){
 $('help').onclick = () => turnAction = 'stuck';
 $('sang').onclick = () => turnAction = 'sang';
 $('stop').onclick = () => { run++; stopVoice(); player.pauseVideo(); finish(); say('Stopped. See you soon!'); };
+// Leaving the app stops the song, the recording and the microphone.
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState !== 'hidden') return;
+  if (player && player.pauseVideo) player.pauseVideo();
+  $('testaudio').pause();
+  if (marking) return;
+  run++; cancelAudio(); finish();
+  if (videoId) say('Paused. Tap Start singing to begin again.');
+});
 </script>
 </body>
 </html>
