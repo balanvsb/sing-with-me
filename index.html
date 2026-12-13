@@ -61,6 +61,7 @@
     <div id="heard">🎙️ Mic is on</div>
   </div>
   <button id="test" class="alt">🎙️ Test the mic</button>
+  <audio id="testaudio" controls hidden style="width:100%;margin-top:10px"></audio>
 
   <section id="setup" hidden>
     <button id="markStart">Grown-up: mark the lines</button>
@@ -77,6 +78,7 @@
     <button id="stop" class="alt">Stop</button>
   </section>
   <div id="stars"></div>
+  <p style="text-align:center;opacity:.5">version 3</p>
   <button id="replay" class="alt" hidden>🔊 Hear my singing again</button>
 </main>
 
@@ -186,9 +188,11 @@ async function openMic(){
   try {
     audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)();
     audioCtx.resume();
+    say('🎙️ If the phone asks, tap Allow for the microphone.');
+    const slow = setTimeout(() => say('⏳ The mic has not answered. Allow it in the browser’s site settings, or open this link in Chrome or Safari.'), 8000);
     micStream = await navigator.mediaDevices.getUserMedia({
       audio: { echoCancellation: true, noiseSuppression: false, autoGainControl: true }
-    });
+    }).finally(() => clearTimeout(slow));
     analyser = audioCtx.createAnalyser();
     analyser.fftSize = 1024;
     audioCtx.createMediaStreamSource(micStream).connect(analyser);
@@ -198,9 +202,9 @@ async function openMic(){
     for (let i = 0; i < 24; i++) { await wait(50); samples.push(loudness()); }
     samples.sort((a, b) => a - b);
     threshold = Math.min(0.04, Math.max(0.008, samples[12] * 2.5));
-  } catch {
+  } catch (e) {
     analyser = null;
-    say('No microphone. Use the buttons instead.');
+    say(`❌ Mic problem (${e.name}). Allow the microphone and open this link in Chrome or Safari.`);
     await wait(2000);
   }
 }
@@ -212,7 +216,7 @@ function closeMic(){
 }
 
 /* ---------- child's voice (kept in memory only, never uploaded) ---------- */
-let takes = [], source = null;
+let takes = [], source = null, lastBlob = null;
 function showLevel(level){
   $('level').value = Math.min(1, level / (threshold * 4));
   $('heard').textContent = level > threshold ? '👂 I can hear you!' : '🎙️ Mic is on';
@@ -224,7 +228,8 @@ function record(){
   rec.start();
   return { stop: () => new Promise(resolve => {
     rec.onstop = async () => {
-      try { resolve(await audioCtx.decodeAudioData(await new Blob(chunks).arrayBuffer())); }
+      lastBlob = new Blob(chunks, { type: rec.mimeType });
+      try { resolve(await audioCtx.decodeAudioData(await lastBlob.arrayBuffer())); }
       catch { resolve(null); }
     };
     rec.stop();
@@ -244,21 +249,30 @@ function playVoice(buffer){
 }
 $('test').onclick = async () => {
   const token = ++run;
+  $('testaudio').hidden = true; lastBlob = null;
   if (player && player.pauseVideo) player.pauseVideo();
   $('test').disabled = $('start').disabled = $('load').disabled = true;
   await openMic();
   if (analyser && token === run) {
     say('🎤 Sing something now!');
     const rec = record();
-    let heard = 0;
+    let heard = 0, peak = 0;
     for (let i = 0; i < 80 && token === run; i++) {
-      await wait(50); const level = loudness(); showLevel(level); if (level > threshold) heard++;
+      await wait(50); const level = loudness(); showLevel(level);
+      peak = Math.max(peak, level); if (level > threshold) heard++;
     }
-    const voice = await rec.stop();
+    await rec.stop();
+    closeMic();
     if (token === run) {
-      say(heard > 5 ? '🔊 I heard you! Listen…' : '🤔 I could barely hear you. Sing louder or hold the phone closer.');
-      if (voice) await playVoice(voice);
-      if (token === run && heard > 5) say('✅ The mic works!');
+      const note = `(loudness ${Math.round(peak * 1000)})`;
+      say(heard > 5 ? `✅ I heard you! Tap ▶ to listen. ${note}` : `🤔 I could barely hear you. Tap ▶ to check. ${note}`);
+      if (lastBlob && lastBlob.size) {
+        const audio = $('testaudio');
+        URL.revokeObjectURL(audio.src);
+        audio.src = URL.createObjectURL(lastBlob);
+        audio.hidden = false;
+        audio.play().catch(() => {});
+      } else say(`❌ This browser could not record. Try Chrome or Safari. ${note}`);
     }
   }
   if (token === run) { closeMic(); $('test').disabled = $('load').disabled = false; updateSetup(); }
@@ -322,7 +336,7 @@ $('start').onclick = async () => {
   const token = ++run;
   show('setup', false); show('practice', true); turnButtons(false);
   $('load').disabled = true; $('stars').textContent = '';
-  takes = []; stopVoice(); show('replay', false); show('test', false); $('test').disabled = false;
+  takes = []; stopVoice(); $('testaudio').pause(); $('testaudio').hidden = true; show('replay', false); show('test', false); $('test').disabled = false;
   document.querySelector('details').open = false;
   player.pauseVideo();
   keepAwake();
