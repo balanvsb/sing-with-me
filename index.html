@@ -23,7 +23,10 @@
   #video iframe{width:100%;height:100%;border:0}
   #status{font-size:1.25rem;font-weight:700;text-align:center;margin:14px 0 6px;min-height:3em}
   #stars{text-align:center;font-size:1.5rem;word-break:break-all}
-  meter{width:100%}
+  meter{width:100%;height:28px}
+  #heard{text-align:center;font-weight:700;min-height:1.5em}
+  details{background:#fff;border-radius:14px;padding:12px;margin-bottom:12px}
+  summary{font-weight:700} li{margin-bottom:6px}
   [hidden]{display:none!important}
   body{padding:max(12px,env(safe-area-inset-top)) 16px max(24px,env(safe-area-inset-bottom))}
   button{min-height:56px;touch-action:manipulation;-webkit-tap-highlight-color:transparent;user-select:none;-webkit-user-select:none}
@@ -39,10 +42,25 @@
 <body>
 <main>
   <h1>🎤 Sing With Me</h1>
+  <details open>
+    <summary>📖 How to play</summary>
+    <ol>
+      <li>Grown-up: in YouTube tap <b>Share → Copy link</b>, paste it below and tap <b>Load song</b>.</li>
+      <li>Tap <b>Test the mic</b> and sing a little. You should hear yourself.</li>
+      <li>Tap <b>Grown-up: mark the lines</b>. Tap the big button when singing starts, then after every line. Tap <b>Save lines</b>.</li>
+      <li>Child: tap <b>Start singing</b>. The song sings one line, then you sing the next.</li>
+    </ol>
+  </details>
   <input id="link" type="url" placeholder="Paste a YouTube song link" aria-label="YouTube link">
   <button id="load">Load song</button>
   <div id="video"><div id="player"></div></div>
   <div id="status" aria-live="polite">Paste a link to begin.</div>
+
+  <div id="mic" hidden>
+    <meter id="level" min="0" max="1" value="0" aria-label="Microphone level"></meter>
+    <div id="heard">🎙️ Mic is on</div>
+  </div>
+  <button id="test" class="alt">🎙️ Test the mic</button>
 
   <section id="setup" hidden>
     <button id="markStart">Grown-up: mark the lines</button>
@@ -54,12 +72,12 @@
   </section>
 
   <section id="practice" hidden>
-    <meter id="level" min="0" max="0.2" value="0" aria-label="Microphone level"></meter>
-    <button id="help" class="help">🙋 Help me</button>
+        <button id="help" class="help">🙋 Help me</button>
     <button id="sang" class="alt">✅ I sang it</button>
     <button id="stop" class="alt">Stop</button>
   </section>
   <div id="stars"></div>
+  <button id="replay" class="alt" hidden>🔊 Hear my singing again</button>
 </main>
 
 <script>
@@ -128,7 +146,7 @@ function setMarking(on){
 }
 
 $('markStart').onclick = () => {
-  run++; marks = []; setMarking(true);
+  run++; cancelAudio(); marks = []; setMarking(true);
   player.seekTo(0, true); player.playVideo();
   say('Tap when singing starts, then at the end of each line.');
 };
@@ -146,7 +164,9 @@ $('markDone').onclick = () => {
   player.pauseVideo(); store.set(marks); setMarking(false);
   say(`${marks.length - 1} lines saved. Ready to sing!`);
 };
-$('listen').onclick = () => { run++; player.seekTo(0, true); player.playVideo(); say('Listen and enjoy 🎵'); };
+$('listen').onclick = () => { run++; cancelAudio(); updateSetup(); player.seekTo(0, true); player.playVideo(); say('Listen and enjoy 🎵'); };
+
+function cancelAudio(){ stopVoice(); closeMic(); $('test').disabled = $('load').disabled = false; }
 
 /* ---------- microphone ---------- */
 function loudness(){
@@ -167,16 +187,17 @@ async function openMic(){
     audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)();
     audioCtx.resume();
     micStream = await navigator.mediaDevices.getUserMedia({
-      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: false }
+      audio: { echoCancellation: true, noiseSuppression: false, autoGainControl: true }
     });
     analyser = audioCtx.createAnalyser();
     analyser.fftSize = 1024;
     audioCtx.createMediaStreamSource(micStream).connect(analyser);
+    show('mic', true);
     say('Shh… checking the room noise.');
     const samples = [];
     for (let i = 0; i < 24; i++) { await wait(50); samples.push(loudness()); }
     samples.sort((a, b) => a - b);
-    threshold = Math.min(0.08, Math.max(0.015, samples[12] * 2.5));
+    threshold = Math.min(0.04, Math.max(0.008, samples[12] * 2.5));
   } catch {
     analyser = null;
     say('No microphone. Use the buttons instead.');
@@ -187,7 +208,68 @@ function closeMic(){
   if (wakeLock) { wakeLock.release().catch(() => {}); wakeLock = null; }
   if (micStream) micStream.getTracks().forEach(t => t.stop());
   micStream = analyser = null;
+  show('mic', false);
 }
+
+/* ---------- child's voice (kept in memory only, never uploaded) ---------- */
+let takes = [], source = null;
+function showLevel(level){
+  $('level').value = Math.min(1, level / (threshold * 4));
+  $('heard').textContent = level > threshold ? '👂 I can hear you!' : '🎙️ Mic is on';
+}
+function record(){
+  if (!micStream || !window.MediaRecorder) return { stop: async () => null };
+  const chunks = [], rec = new MediaRecorder(micStream);
+  rec.ondataavailable = e => chunks.push(e.data);
+  rec.start();
+  return { stop: () => new Promise(resolve => {
+    rec.onstop = async () => {
+      try { resolve(await audioCtx.decodeAudioData(await new Blob(chunks).arrayBuffer())); }
+      catch { resolve(null); }
+    };
+    rec.stop();
+  }) };
+}
+function stopVoice(){ if (source) source.stop(); }
+function playVoice(buffer){
+  return new Promise(resolve => {
+    stopVoice();
+    audioCtx.resume();
+    source = audioCtx.createBufferSource();
+    source.buffer = buffer;
+    source.connect(audioCtx.destination);
+    source.onended = resolve;
+    source.start();
+  });
+}
+$('test').onclick = async () => {
+  const token = ++run;
+  if (player && player.pauseVideo) player.pauseVideo();
+  $('test').disabled = $('start').disabled = $('load').disabled = true;
+  await openMic();
+  if (analyser && token === run) {
+    say('🎤 Sing something now!');
+    const rec = record();
+    let heard = 0;
+    for (let i = 0; i < 80 && token === run; i++) {
+      await wait(50); const level = loudness(); showLevel(level); if (level > threshold) heard++;
+    }
+    const voice = await rec.stop();
+    if (token === run) {
+      say(heard > 5 ? '🔊 I heard you! Listen…' : '🤔 I could barely hear you. Sing louder or hold the phone closer.');
+      if (voice) await playVoice(voice);
+      if (token === run && heard > 5) say('✅ The mic works!');
+    }
+  }
+  if (token === run) { closeMic(); $('test').disabled = $('load').disabled = false; updateSetup(); }
+};
+$('replay').onclick = async () => {
+  const token = ++run;
+  if (player) player.pauseVideo();
+  $('start').disabled = true; say('🔊 This is you singing!');
+  for (const take of takes) { if (token !== run) return; await playVoice(take); }
+  if (token === run) { updateSetup(); say('👏 Well done!'); }
+};
 
 /* ---------- turns ---------- */
 // Plays from start to end, then pauses. Resolves early if the run is cancelled.
@@ -217,7 +299,7 @@ function listenTurn(length, token){
     turnAction = null;
     const timer = setInterval(() => {
       const now = performance.now(), dt = (now - last) / 1000; last = now;
-      const level = loudness(); $('level').value = level;
+      const level = loudness(); showLevel(level);
       loudFrames = level > threshold ? loudFrames + 1 : 0;
       total += dt;
       if (loudFrames >= 3) { voiced += dt; quiet = 0; } else quiet += dt;
@@ -229,7 +311,7 @@ function listenTurn(length, token){
         if (enough && (quiet >= DONE_PAUSE || total >= length * 2)) result = 'sang';
         else if (!enough && (quiet >= STUCK_SECONDS || total >= length + STUCK_SECONDS * 2)) result = 'stuck';
       }
-      if (result) { clearInterval(timer); $('level').value = 0; resolve(result); }
+      if (result) { clearInterval(timer); showLevel(0); resolve(result); }
     }, 50);
   });
 }
@@ -240,6 +322,8 @@ $('start').onclick = async () => {
   const token = ++run;
   show('setup', false); show('practice', true); turnButtons(false);
   $('load').disabled = true; $('stars').textContent = '';
+  takes = []; stopVoice(); show('replay', false); show('test', false); $('test').disabled = false;
+  document.querySelector('details').open = false;
   player.pauseVideo();
   keepAwake();
   await openMic();
@@ -258,12 +342,16 @@ $('start').onclick = async () => {
       await wait(400);              // let the speaker go quiet
       if (token !== run) break;
       turnButtons(true);
+      const rec = record();
       const result = await listenTurn(end - start, token);
       turnButtons(false);
+      const voice = await rec.stop();
       if (token !== run) break;
       if (result === 'sang') {
         $('stars').textContent += '⭐'; say('👏 Lovely singing!');
-        await wait(900); break;
+        await wait(900);
+        if (voice && token === run) { takes.push(voice); say('🔊 Listen to you!'); await playVoice(voice); }
+        break;
       }
       if (helps === MAX_HELPS) { say('Good try! Let’s keep going 😊'); await wait(1500); break; }
       helps++;
@@ -278,16 +366,16 @@ $('start').onclick = async () => {
 
 function finish(){
   closeMic(); turnButtons(false);
-  show('practice', false); show('setup', true);
+  show('practice', false); show('setup', true); show('test', true); show('replay', takes.length > 0);
   $('load').disabled = false; updateSetup();
 }
 function reset(){
-  run++; finish(); setMarking(false); marks = []; $('stars').textContent = '';
+  run++; stopVoice(); takes = []; finish(); $('test').disabled = false; setMarking(false); marks = []; $('stars').textContent = '';
   if (player && player.pauseVideo) player.pauseVideo();
 }
 $('help').onclick = () => turnAction = 'stuck';
 $('sang').onclick = () => turnAction = 'sang';
-$('stop').onclick = () => { run++; player.pauseVideo(); finish(); say('Stopped. See you soon!'); };
+$('stop').onclick = () => { run++; stopVoice(); player.pauseVideo(); finish(); say('Stopped. See you soon!'); };
 </script>
 </body>
 </html>
